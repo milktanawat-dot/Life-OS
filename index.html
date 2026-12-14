@@ -1708,7 +1708,80 @@ function defaultState(){
 function addDays(iso, n){ const d = new Date(iso+'T00:00:00'); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate()); }
 function addMonths(iso, n){ const d = new Date(iso+'T00:00:00'); d.setMonth(d.getMonth()+n); return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate()); }
 
+/* ===================== Connection vault (กันการเชื่อมต่อหลุด) =====================
+   เก็บรหัส/ลิงก์เชื่อมต่อทั้งหมดไว้ใน key เล็กๆ แยกต่างหาก (milkLifeOS_conn) นอกเหนือจาก state หลัก
+   - ค่าว่างจะไม่ลบค่าที่เคยบันทึกไว้ (ยกเว้นผู้ใช้ลบเองผ่านปุ่ม/ช่องตั้งค่า → connForget)
+   - ตอนเปิดแอป/ตอน import: ช่องไหนว่างแต่ใน vault มี → เติมคืนให้อัตโนมัติ (รวม mm:config ของ Milk Money)
+   - Export JSON ใส่ vault + key ข้างเคียง (mm:*, milkLifeOS_*) ไปด้วย, Import คืนให้ครบ */
+const CONN_LS = 'milkLifeOS_conn';
+const CONN_FIELDS = [
+  {path:'settings.intervalsApiKey',       label:'intervals.icu API key'},
+  {path:'settings.intervalsAthleteId',    label:'intervals.icu Athlete ID'},
+  {path:'settings.finnhubApiKey',         label:'Finnhub API key'},
+  {path:'settings.healthSheetCsvUrl',     label:'Google Sheets สุขภาพ (CSV)'},
+  {path:'settings.familyHealthScriptUrl', label:'Family Health Script URL'},
+  {path:'health.fhb.url',                 label:'Family Health Bot (ลิงก์ + token)'},
+];
+const CONN_LS_KEYS = [{key:'mm:config', label:'Milk Money / Milk Hub (รหัสเชื่อมต่อ)'}];
+const EXPORT_SKIP_LS = ['milkLifeOS_v1', 'milkLifeOS_actDetail']; // state หลักส่งแยก, แคช streams ดึงใหม่ได้
+function connGet(obj, path){ return path.split('.').reduce((o,k)=> (o && o[k] != null) ? o[k] : undefined, obj); }
+function connSet(obj, path, val){ const ks = path.split('.'); let o = obj; for(let i=0;i<ks.length-1;i++){ if(!o[ks[i]] || typeof o[ks[i]] !== 'object') o[ks[i]] = {}; o = o[ks[i]]; } o[ks[ks.length-1]] = val; }
+function connEmpty(v){ return v == null || String(v).trim() === ''; }
+function connReadVault(){ try{ const v = JSON.parse(localStorage.getItem(CONN_LS)||'null'); if(v && typeof v === 'object') return {v:1, at:v.at||null, state:v.state||{}, ls:v.ls||{}}; }catch(e){} return {v:1, at:null, state:{}, ls:{}}; }
+function connWriteVault(v){ v.at = new Date().toISOString(); try{ localStorage.setItem(CONN_LS, JSON.stringify(v)); return true; }catch(e){ console.warn('[conn] เขียน vault ไม่ได้', e); return false; } }
+// รวมค่าปัจจุบันเข้า vault (ไม่เอาค่าว่างทับของเดิม)
+function connCapture(st){
+  const v = connReadVault(); let changed = false;
+  if(st) CONN_FIELDS.forEach(f=>{ const val = connGet(st, f.path); if(!connEmpty(val) && v.state[f.path] !== val){ v.state[f.path] = val; changed = true; } });
+  CONN_LS_KEYS.forEach(k=>{ let raw = null; try{ raw = localStorage.getItem(k.key); }catch(e){} if(raw && raw !== 'null' && v.ls[k.key] !== raw){ v.ls[k.key] = raw; changed = true; } });
+  if(changed || !v.at) connWriteVault(v);
+  return v;
+}
+// เติมคืนช่องที่ว่าง จาก vault (หรือจาก vault ที่ส่งมา เช่นจากไฟล์ import)
+function connRestore(st, vault){
+  const v = vault || connReadVault(); const restored = [];
+  if(st) CONN_FIELDS.forEach(f=>{ const cur = connGet(st, f.path), saved = v.state[f.path]; if(connEmpty(cur) && !connEmpty(saved)){ connSet(st, f.path, saved); restored.push(f.label); } });
+  CONN_LS_KEYS.forEach(k=>{ let cur = null; try{ cur = localStorage.getItem(k.key); }catch(e){} const saved = v.ls[k.key]; if((!cur || cur === 'null') && saved){ try{ localStorage.setItem(k.key, saved); restored.push(k.label); }catch(e){} } });
+  return restored;
+}
+// ผู้ใช้ตั้งใจลบการเชื่อมต่อ → ลบออกจาก vault ด้วย ไม่ให้เติมคืน
+function connForget(id){ const v = connReadVault(); if(id.indexOf('ls:') === 0) delete v.ls[id.slice(3)]; else delete v.state[id]; connWriteVault(v); }
+window.connForget = connForget;
+// key ข้างเคียงที่ต้องไปกับไฟล์ export (mm:*, milkLifeOS_* ยกเว้น state หลัก/แคช)
+function connCollectSideKeys(){
+  const out = {};
+  try{ for(let i=0;i<localStorage.length;i++){ const k = localStorage.key(i); if(!k || EXPORT_SKIP_LS.indexOf(k) !== -1) continue; if(k.indexOf('mm:') === 0 || k.indexOf('milkLifeOS_') === 0) out[k] = localStorage.getItem(k); } }catch(e){}
+  return out;
+}
+function connStatusList(){
+  const list = CONN_FIELDS.filter(f=>f.path !== 'settings.intervalsAthleteId').map(f=>({label:f.label, ok: !connEmpty(connGet(state, f.path))}));
+  CONN_LS_KEYS.forEach(k=>{ let ok = false; try{ const r = localStorage.getItem(k.key); ok = !!(r && r !== 'null'); }catch(e){} list.unshift({label:k.label, ok}); });
+  return list;
+}
+function storageUsageKB(){ let n = 0; try{ for(let i=0;i<localStorage.length;i++){ const k = localStorage.key(i); n += (k.length + (localStorage.getItem(k)||'').length); } }catch(e){} return Math.round(n*2/1024); }
+let storageWarnShown = false;
+function storageFullWarn(){
+  if(storageWarnShown) return; storageWarnShown = true;
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(12px + env(safe-area-inset-top));z-index:10002;background:#B4232A;color:#fff;font:500 13px/1.45 "IBM Plex Sans Thai",system-ui,sans-serif;padding:10px 14px;border-radius:12px;max-width:min(520px,92vw);box-shadow:0 10px 24px -12px rgba(0,0,0,.6);cursor:pointer';
+  el.innerHTML = '⚠️ พื้นที่เก็บข้อมูลของเบราว์เซอร์เต็ม — การบันทึกล่าสุดอาจไม่ถูกเก็บ (การเชื่อมต่อยังปลอดภัยใน vault แยก) · แตะเพื่อไปหน้าตั้งค่า แล้วกด Export สำรองไว้ก่อน';
+  el.onclick = ()=>{ el.remove(); storageWarnShown = false; if(typeof nav === 'function') nav('settings'); };
+  (document.body || document.documentElement).appendChild(el);
+}
+// บันทึก state แบบไม่ล้มเงียบ: ถ้าพื้นที่เต็ม → ล้างแคชที่ดึงใหม่ได้ แล้วลองอีกครั้ง
+function persistStateSafe(st){
+  const json = JSON.stringify(st);
+  try{ localStorage.setItem(LS_KEY, json); return true; }catch(e){}
+  try{ localStorage.removeItem('milkLifeOS_actDetail'); if(typeof actDetailCache !== 'undefined'){ for(const k in actDetailCache) delete actDetailCache[k]; } }catch(e){}
+  try{ localStorage.setItem(LS_KEY, json); return true; }catch(e){}
+  console.warn('[saveState] พื้นที่ localStorage เต็ม — บันทึกไม่สำเร็จ');
+  setTimeout(storageFullWarn, 0);
+  return false;
+}
+try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
+
 let state = loadState();
+try{ const _r = connRestore(state); if(_r.length){ console.info('[conn] เติมการเชื่อมต่อคืน:', _r.join(', ')); persistStateSafe(state); } connCapture(state); }catch(e){ console.warn('[conn]', e); }
 function loadState(){
   const raw = localStorage.getItem(LS_KEY);
   if(raw){
@@ -1894,13 +1967,21 @@ function loadState(){
         });
       });
       return s;
-    }catch(e){ console.warn('bad state, resetting'); }
+    }catch(e){
+      console.warn('bad state, resetting', e);
+      // เก็บข้อมูลเดิมไว้ก่อน ไม่ให้หายถาวร (กู้ได้จาก key นี้)
+      try{ localStorage.setItem('milkLifeOS_v1_broken', raw); }catch(e2){}
+    }
   }
   const s = defaultState();
-  localStorage.setItem(LS_KEY, JSON.stringify(s));
+  persistStateSafe(s);
   return s;
 }
-function saveState(){ localStorage.setItem(LS_KEY, JSON.stringify(state)); try{ if(typeof wpAutoPushSoon==='function') wpAutoPushSoon(); }catch(e){} }
+function saveState(){
+  persistStateSafe(state);
+  try{ connCapture(state); }catch(e){}
+  try{ if(typeof wpAutoPushSoon==='function') wpAutoPushSoon(); }catch(e){}
+}
 
 /* ---------- Quick capture parser ---------- */
 function parseCapture(text){
@@ -6126,7 +6207,7 @@ function fhbImportFile(inp){
 function fhbSaveUrl(){
   const v = (document.getElementById('fhbUrlInput')||{}).value || '';
   if(v && !fhbBaseUrl(v)){ hpMsg.fhb = '<span style="color:var(--coral)">ลิงก์ไม่ถูกต้อง — ใช้ลิงก์ที่เปิดหน้าเว็บสุขภาพครอบครัวได้ (มี ?token=…)</span>'; render(); return; }
-  hpState().fhb.url = v.trim(); saveState(); fhbSync();
+  hpState().fhb.url = v.trim(); if(!hpState().fhb.url) connForget('health.fhb.url'); saveState(); fhbSync();
 }
 const FHB_CODE_GS = `// Code.gs — บรรทัดแรกในฟังก์ชัน doGet(e)
 var lifeOs = lifeOsJson_(e); if (lifeOs) return lifeOs;
@@ -10276,6 +10357,8 @@ function renderSettings(){
   <div class="section-title">ตั้งค่า</div>
   <div class="section-sub">API key และลิงก์เชื่อมต่อทั้งหมดเก็บไว้ใน localStorage ของเบราว์เซอร์นี้เท่านั้น ไม่ส่งไปที่ไหน</div>
 
+  ${renderConnVaultPanel()}
+
   <div class="panel">
     <h3>🏃 intervals.icu (กิจกรรม — เชื่อม Suunto อยู่แล้ว)</h3>
     <div class="muted" style="margin-bottom:10px">สร้าง API key ได้ที่ intervals.icu → Settings → Developer Settings (ด้านล่างสุด) ส่วน Athlete ID ใส่ "0" ได้เลยถ้าต้องการดึงข้อมูลของบัญชีตัวเอง</div>
@@ -10313,6 +10396,7 @@ function renderSettings(){
       <button class="btn btn-ghost" onclick="exportAllJson()">⬇ Export ข้อมูลทั้งหมด (JSON)</button>
       <button class="btn btn-ghost" style="background:var(--coral-pale); color:var(--coral)" onclick="resetAll()">⚠ รีเซ็ตข้อมูลทั้งหมด</button>
     </div>
+    <div class="muted" style="margin:10px 0 0">ไฟล์ Export มีรหัสเชื่อมต่อ/API key อยู่ด้วย — เก็บไว้ส่วนตัว อย่าแชร์หรืออัปขึ้น GitHub</div>
     <hr style="border:none; border-top:1px solid var(--line); margin:14px 0">
     <div class="muted" style="margin-bottom:8px">Import ไฟล์ backup ที่ export จากหน้านี้ (เช่น ย้ายข้อมูลไปเครื่อง/เบราว์เซอร์อื่น หรือกู้คืนหลัง reset) — import ซ้ำได้เรื่อยๆ เพื่ออัปเดตเป็นข้อมูลชุดล่าสุด ไฟล์ที่ import จะแทนที่ข้อมูลทั้งหมดในเบราว์เซอร์นี้</div>
     <div class="form-row">
@@ -10322,25 +10406,47 @@ function renderSettings(){
   </div>
   `;
 }
+function renderConnVaultPanel(){
+  const v = connReadVault();
+  const rows = connStatusList().map(c=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line)"><span>${escapeHtml(c.label)}</span><b style="color:${c.ok?'var(--green-deep)':'var(--muted)'};white-space:nowrap">${c.ok?'✓ เชื่อมแล้ว':'— ยังไม่ได้ตั้ง'}</b></div>`).join('');
+  const at = v.at ? new Date(v.at).toLocaleString('th-TH',{dateStyle:'medium',timeStyle:'short'}) : '—';
+  return `<div class="panel">
+    <h3>🔗 การเชื่อมต่อทั้งหมด</h3>
+    <div class="muted" style="margin-bottom:8px">รหัส/ลิงก์เชื่อมต่อทุกตัวถูกเก็บสำรองแยกไว้อีกชั้น (ถ้าข้อมูลหลักถูกรีเซ็ตหรือ import ไฟล์เก่า จะเติมคืนให้อัตโนมัติ) และรวมอยู่ในไฟล์ Export JSON ด้วย — บันทึกสำรองล่าสุด ${escapeHtml(at)}</div>
+    ${rows}
+    <div class="form-row" style="margin-top:10px">
+      <button class="btn btn-ghost btn-sm" onclick="if(window.milkMoneySetup) milkMoneySetup(); else alert('ยังโหลดตัวเชื่อม Milk Money ไม่เสร็จ ลองใหม่อีกครั้ง')">🥛 ตั้งค่า/เปลี่ยนรหัส Milk Money</button>
+    </div>
+    <div class="muted" style="margin-top:8px">พื้นที่ที่ใช้ในเบราว์เซอร์นี้ ~${storageUsageKB().toLocaleString()} KB (ส่วนใหญ่จำกัดราว 5,000 KB ต่อเว็บ รวมกับ Milk Hub) · หมายเหตุ: แอปบนหน้าจอโฮม iPhone กับ Safari เก็บข้อมูลแยกกัน ต้องตั้งค่า/Import ในแต่ละที่</div>
+  </div>`;
+}
 function saveIntervalsSettings(){
   state.settings.intervalsApiKey = document.getElementById('intervalsKey').value.trim();
   state.settings.intervalsAthleteId = document.getElementById('intervalsAthlete').value.trim() || '0';
+  if(!state.settings.intervalsApiKey) connForget('settings.intervalsApiKey');
   saveState(); render();
 }
 function saveFinnhubSettings(){
   state.settings.finnhubApiKey = document.getElementById('finnhubKey').value.trim();
+  if(!state.settings.finnhubApiKey) connForget('settings.finnhubApiKey');
   saveState(); render();
 }
 function saveHealthSettings(){
   state.settings.healthSheetCsvUrl = document.getElementById('healthCsvUrl').value.trim();
+  if(!state.settings.healthSheetCsvUrl) connForget('settings.healthSheetCsvUrl');
   saveState(); render();
 }
 function saveFhbSettings(){
   state.settings.familyHealthScriptUrl = document.getElementById('fhbScriptUrl').value.trim();
+  if(!state.settings.familyHealthScriptUrl) connForget('settings.familyHealthScriptUrl');
   saveState(); render();
 }
 function exportAllJson(){
-  const blob = new Blob([JSON.stringify(state, null, 2)], {type:'application/json'});
+  // state หลัก + การเชื่อมต่อทั้งหมด + key ข้างเคียง (รหัส Milk Money, รูปวอลเปเปอร์, ข้อมูลช่วงวันแข่ง ฯลฯ)
+  const out = Object.assign({}, state, {
+    _lifeosBackup: { v:2, exportedAt: new Date().toISOString(), connections: connCapture(state), localStorage: connCollectSideKeys() }
+  });
+  const blob = new Blob([JSON.stringify(out, null, 2)], {type:'application/json'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'milk-life-os-export-' + todayISO() + '.json';
@@ -10354,6 +10460,7 @@ function importAllJson(evt){
   reader.onload = e=>{
     try{
       const parsed = JSON.parse(e.target.result);
+      const extras = parsed._lifeosBackup || null; delete parsed._lifeosBackup;
       const required = ['finance','running','work','trips','settings'];
       if(!parsed.assets) parsed.assets = {items:[], reports:[]}; // older backups won't have this yet
       if(!parsed.assets.debts) parsed.assets.debts = []; // older backups predate liabilities tracking
@@ -10390,10 +10497,28 @@ function importAllJson(evt){
         evt.target.value = '';
         return;
       }
+      // การเชื่อมต่อที่ใช้อยู่ในเครื่องนี้ (เก็บไว้ก่อน ไฟล์เก่าอาจไม่มี)
+      const vaultBefore = connCapture(state);
+      // คืน key ข้างเคียงจากไฟล์ (mm:config ฯลฯ) — ไม่ทับรหัสเชื่อมต่อที่เครื่องนี้มีอยู่แล้ว
+      let sideCount = 0;
+      if(extras && extras.localStorage){
+        Object.keys(extras.localStorage).forEach(k=>{
+          if(k === LS_KEY || k === CONN_LS) return;
+          if(CONN_LS_KEYS.some(c=>c.key===k)){ let cur=null; try{ cur = localStorage.getItem(k); }catch(e2){} if(cur && cur !== 'null') return; }
+          try{ localStorage.setItem(k, extras.localStorage[k]); sideCount++; }catch(e2){}
+        });
+      }
       state = parsed;
+      // เติมการเชื่อมต่อ: ค่าในไฟล์ก่อน → ช่องที่ยังว่างใช้ของเครื่องนี้
+      const fileVault = (extras && extras.connections) ? {state: extras.connections.state||{}, ls: extras.connections.ls||{}} : {state:{}, ls:{}};
+      connRestore(state, fileVault);
+      connRestore(state, vaultBefore);
       saveState();
-      msgEl.innerHTML = `<div class="msg msg-ok">Import สำเร็จ — โหลดข้อมูลจากไฟล์เรียบร้อย</div>`;
+      const connNow = connStatusList().filter(c=>c.ok).length;
+      msgEl.innerHTML = `<div class="msg msg-ok">Import สำเร็จ — โหลดข้อมูลจากไฟล์เรียบร้อย · การเชื่อมต่อพร้อม ${connNow}/${connStatusList().length} รายการ${sideCount? ' · คืนข้อมูลเสริม '+sideCount+' รายการ':''}</div>`;
       render();
+      // bridge อ่าน mm:config ตอนโหลดหน้าเท่านั้น → ถ้าเพิ่งได้รหัสคืน ให้รีโหลด
+      try{ const mmNow = localStorage.getItem('mm:config'); if(mmNow && (!vaultBefore.ls['mm:config'])) setTimeout(()=>location.reload(), 1200); }catch(e3){}
     }catch(err){
       msgEl.innerHTML = `<div class="msg msg-err">อ่านไฟล์ไม่ได้ — ตรวจสอบว่าเป็นไฟล์ backup JSON ที่ export จากหน้านี้ ข้อผิดพลาด: ${escapeHtml(err.message)}</div>`;
     }
@@ -10402,8 +10527,9 @@ function importAllJson(evt){
   reader.readAsText(file);
 }
 function resetAll(){
-  if(!confirm('ลบข้อมูลทั้งหมดในเครื่องนี้และเริ่มใหม่ด้วยข้อมูลตัวอย่าง?')) return;
+  if(!confirm('ลบข้อมูลทั้งหมดในเครื่องนี้และเริ่มใหม่ด้วยข้อมูลตัวอย่าง? (การเชื่อมต่อ/API key จะยังเก็บไว้ให้)')) return;
   state = defaultState();
+  connRestore(state);
   saveState(); render();
 }
 

@@ -39,12 +39,12 @@
       '<div style="display:flex;gap:8px;justify-content:flex-end">' + (CFG.url ? '<button type="button" data-clear style="margin-right:auto;padding:8px 12px;border-radius:10px;border:1px solid #E3E7F2;background:#fff;color:#B4232A">ยกเลิกการเชื่อม</button>' : '') + '<button type="button" data-x style="padding:8px 14px;border-radius:10px;border:1px solid #E3E7F2;background:#fff">ปิด</button><button style="padding:8px 14px;border-radius:10px;border:0;background:#1F3FBF;color:#fff;font-weight:600">บันทึกและเชื่อม</button></div></form>';
     document.body.appendChild(w);
     w.querySelector('[data-x]').onclick = function () { w.remove(); };
-    var cl = w.querySelector('[data-clear]'); if (cl) cl.onclick = function () { try { localStorage.removeItem('mm:config'); } catch (e) { } location.reload(); };
+    var cl = w.querySelector('[data-clear]'); if (cl) cl.onclick = function () { try { localStorage.removeItem('mm:config'); if (window.connForget) window.connForget('ls:mm:config'); } catch (e) { } location.reload(); };
     w.querySelector('form').onsubmit = function (e) {
       e.preventDefault();
       var c = decodePair(this.c.value) || { url: normUrl(this.u.value), key: String(this.k.value || '').trim() };
       if (!validCfg(c)) { w.querySelector('[data-err]').textContent = 'รหัสไม่ถูกต้อง — ให้คัดลอกจากปุ่ม "คัดลอกรหัส" ในแดชบอร์ด (ไม่ใช่ลิงก์แดชบอร์ดจากแชท)'; return; }
-      LS.set('mm:config', c); w.remove(); location.reload();
+      LS.set('mm:config', c); try { if (localStorage.getItem('mm:config') == null) { alert('บันทึกรหัสไม่สำเร็จ — พื้นที่เก็บข้อมูลของเบราว์เซอร์อาจเต็ม'); return; } } catch (e) { } w.remove(); location.reload();
     };
   }
   window.milkMoneySetup = setupForm;
@@ -143,7 +143,7 @@
           items: A.items || [], debts: A.debts || [], reports: A.reports || [], otherPortfolios: others,
           source: 'milkmoney', mmSync: { at: new Date().toISOString(), generated: j.generated, networth: j.networth || null }
         });
-        try { localStorage.setItem('milkLifeOS_v1', JSON.stringify(st)); } catch (e) { }
+        if (typeof window.persistStateSafe === 'function') window.persistStateSafe(st); else try { localStorage.setItem('milkLifeOS_v1', JSON.stringify(st)); } catch (e) { }
         LS.set('mm:lifeos:lastPull', new Date().toISOString());
         lifeOSRender();
         if (manual) mmToast('อัปเดตทรัพย์สินจาก Milk Money แล้ว · ' + (A.items || []).length + ' รายการ');
@@ -173,7 +173,7 @@
         Object.keys(j.tax || {}).forEach(function (y) { tax[y] = { slips: (j.tax[y].slips || []).slice(), ded: Object.assign({}, j.tax[y].ded || {}) }; });
         if (Object.keys(tax).length) st.finance.taxByYear = tax;
         st.finance.lastImport = new Date().toISOString(); st.finance.lastImportMode = 'milk-money';
-        try { localStorage.setItem('milkLifeOS_v1', JSON.stringify(st)); } catch (e) { }
+        if (typeof window.persistStateSafe === 'function') window.persistStateSafe(st); else try { localStorage.setItem('milkLifeOS_v1', JSON.stringify(st)); } catch (e) { }
         LS.set('mm:lifeos:lastFinancePull', { at: new Date().toISOString(), count: mm.length });
         return j;
       })
