@@ -1718,8 +1718,6 @@ const CONN_FIELDS = [
   {path:'settings.intervalsApiKey',       label:'intervals.icu API key'},
   {path:'settings.intervalsAthleteId',    label:'intervals.icu Athlete ID'},
   {path:'settings.finnhubApiKey',         label:'Finnhub API key'},
-  {path:'settings.healthSheetCsvUrl',     label:'Google Sheets สุขภาพ (CSV)'},
-  {path:'settings.familyHealthScriptUrl', label:'Family Health Script URL'},
   {path:'health.fhb.url',                 label:'Family Health Bot (ลิงก์ + token)'},
 ];
 const CONN_LS_KEYS = [{key:'mm:config', label:'Milk Money / Milk Hub (รหัสเชื่อมต่อ)'}];
@@ -10429,16 +10427,6 @@ function saveIntervalsSettings(){
 function saveFinnhubSettings(){
   state.settings.finnhubApiKey = document.getElementById('finnhubKey').value.trim();
   if(!state.settings.finnhubApiKey) connForget('settings.finnhubApiKey');
-  saveState(); render();
-}
-function saveHealthSettings(){
-  state.settings.healthSheetCsvUrl = document.getElementById('healthCsvUrl').value.trim();
-  if(!state.settings.healthSheetCsvUrl) connForget('settings.healthSheetCsvUrl');
-  saveState(); render();
-}
-function saveFhbSettings(){
-  state.settings.familyHealthScriptUrl = document.getElementById('fhbScriptUrl').value.trim();
-  if(!state.settings.familyHealthScriptUrl) connForget('settings.familyHealthScriptUrl');
   saveState(); render();
 }
 function exportAllJson(){
