@@ -10394,6 +10394,91 @@ function wpSnapshot(){
     training: wpTrainingExport(t)
   };
 }
+/* ----- รายละเอียดวันแข่ง (แบ่งช่วงจาก stream รายวินาทีของ intervals.icu) — ส่งขึ้น snapshot ให้ Claude วิเคราะห์หลังแข่ง ----- */
+const RACE_SEG_LS = 'milkLifeOS_raceSeg';
+let raceSegCache = (()=>{ try{ return JSON.parse(localStorage.getItem(RACE_SEG_LS)||'{}') || {}; }catch(e){ return {}; } })();
+function saveRaceSegCache(){ try{ localStorage.setItem(RACE_SEG_LS, JSON.stringify(raceSegCache)); }catch(e){} }
+function raceSegCompute(S, bounds){
+  const get = t => ((S.find(x=>x && x.type===t)||{}).data) || [];
+  const time = get('time'), hr = get('heartrate'), dist = get('distance'), alt = get('altitude');
+  let vel = get('velocity_smooth');
+  const n = time.length; if(n < 60 || dist.length < n) return null;
+  if(vel.length < n){ vel = time.map((t,i)=> i>0 && t>time[i-1] ? Math.max(0,(dist[i]-dist[i-1])/(t-time[i-1])) : 0); }
+  // ความสูงแบบเกลี่ย ±15 จุด ไว้แยกช่วงขึ้น/ลง
+  const hasAlt = alt.length >= n, sm = new Array(n);
+  if(hasAlt){ let acc = 0, cnt = 0; const W = 15;
+    for(let i=0;i<Math.min(n,W);i++){ if(alt[i]!=null){acc+=alt[i];cnt++;} }
+    for(let i=0;i<n;i++){ const add = i+W, rem = i-W-1;
+      if(add<n && alt[add]!=null){acc+=alt[add];cnt++;} if(rem>=0 && alt[rem]!=null){acc-=alt[rem];cnt--;}
+      sm[i] = cnt ? acc/cnt : (i?sm[i-1]:0); } }
+  const totKm = (dist[n-1]||0)/1000, segKm = totKm>=60 ? 5 : totKm>=20 ? 2 : 1;
+  const r1 = v => Math.round(v*10)/10;
+  const segs = [], stops = [];
+  let cur = null, stopStart = null, stopKm = 0, refAlt = hasAlt ? sm[0] : 0;
+  const newSeg = i => ({k0:(dist[i]||0)/1000, t0:time[i], mov:0, el:0, up:0, dn:0, tUp:0, tDn:0, hs:0, hc:0, hmax:0, zs:[0,0,0,0,0]});
+  const close = (c, i) => { if(!c) return; const km = (dist[i]||0)/1000 - c.k0; if(km < 0.05) return;
+    segs.push([r1(c.k0), r1(km), r1((c.t0-time[0])/3600), r1((time[i]-c.t0)/60), r1(c.mov/60), Math.round(c.up), Math.round(c.dn),
+      c.hc?Math.round(c.hs/c.hc):null, c.hmax||null, c.mov>0?Math.round(c.mov/km):null,
+      c.tUp>60?Math.round(c.up/(c.tUp/3600)):null, c.tDn>60?Math.round(c.dn/(c.tDn/3600)):null, c.zs.map(z=>Math.round(z/60))]); };
+  cur = newSeg(0);
+  for(let i=1;i<n;i++){
+    let dt = time[i]-time[i-1]; if(!(dt>0)) continue; const gap = dt > 30; if(gap) dt = Math.min(dt, 30);
+    const moving = vel[i] > 0.3 && !gap;
+    if(moving) cur.mov += dt;
+    const h = hr[i]; if(h>40 && h<230){ cur.hs += h*dt; cur.hc += dt; if(h>cur.hmax) cur.hmax = Math.round(h); const zi = Math.max(0, zoneIndexOfHr(h, bounds)); cur.zs[zi] += dt; }
+    if(hasAlt){ const d = sm[i]-refAlt; if(d >= 3){ cur.up += d; refAlt = sm[i]; } else if(d <= -3){ cur.dn += -d; refAlt = sm[i]; }
+      const g = sm[i]-sm[i-1]; if(moving){ if(g > 0.02) cur.tUp += dt; else if(g < -0.02) cur.tDn += dt; } }
+    // จุดหยุด ≥ 2 นาที (จุดพัก/CP)
+    if(!moving || time[i]-time[i-1] > 30){ if(stopStart==null){ stopStart = time[i-1]; stopKm = (dist[i]||0)/1000; } }
+    else if(stopStart!=null){ const m = (time[i-1]-stopStart)/60; if(m >= 2) stops.push([r1(stopKm), r1((stopStart-time[0])/3600), r1(m)]); stopStart = null; }
+    if((dist[i]||0)/1000 - cur.k0 >= segKm){ cur.el = time[i]-cur.t0; close(cur, i); cur = newSeg(i); }
+  }
+  close(cur, n-1);
+  if(stopStart!=null){ const m = (time[n-1]-stopStart)/60; if(m>=2) stops.push([r1(stopKm), r1((stopStart-time[0])/3600), r1(m)]); }
+  // ครึ่งแรก vs ครึ่งหลัง (ตามระยะ): เพซเคลื่อนที่, HR, ความเร็วขึ้น/ลงเขา, decoupling (ความเร็ว/HR)
+  const half = (a, b) => { const xs = segs.filter(x=>x[0]>=a && x[0]<b); if(!xs.length) return null;
+    const km = xs.reduce((s,x)=>s+x[1],0), mov = xs.reduce((s,x)=>s+x[4],0), up = xs.reduce((s,x)=>s+x[5],0), dn = xs.reduce((s,x)=>s+x[6],0);
+    const hrw = xs.reduce((s,x)=>s+(x[7]?x[7]*x[3]:0),0), hrt = xs.reduce((s,x)=>s+(x[7]?x[3]:0),0);
+    return {km:r1(km), movingMin:Math.round(mov), paceSecKm: km?Math.round(mov*60/km):null, dPlus:Math.round(up), dMinus:Math.round(dn), avgHr: hrt?Math.round(hrw/hrt):null}; };
+  const h1 = half(0, totKm/2), h2 = half(totKm/2, totKm+1);
+  let decoupling = null;
+  if(h1 && h2 && h1.avgHr && h2.avgHr && h1.paceSecKm && h2.paceSecKm){ decoupling = r1(((1/h1.paceSecKm/h1.avgHr)/(1/h2.paceSecKm/h2.avgHr) - 1)*100); }
+  return { v:1, segKm, totalKm:r1(totKm), elapsedH: r1((time[n-1]-time[0])/3600),
+    cols:['startKm','km','startHr','elapsedMin','movingMin','dPlus','dMinus','avgHr','maxHr','paceSecKm','vamUpMh','descentMh','zoneMin[Rec,End,Steady,Tempo,Int]'],
+    segs, stops: stops.slice(0,80), stopCols:['atKm','atHr','min'], halves:{first:h1, second:h2, decouplingPct:decoupling} };
+}
+async function loadRaceSeg(a, force){
+  const id = icuActId(a); if(!id) return null;
+  const c = raceSegCache[a.id];
+  if(!force && c && c.v===1 && (!c.err || Date.now()-(c.at||0) < 86400000)) return c;
+  const out = {v:1, at:Date.now(), err:null};
+  try{
+    const r = await icuGetJson('/activity/'+encodeURIComponent(id)+'/streams.json?types=time,heartrate,velocity_smooth,altitude,distance');
+    const S = Array.isArray(r) ? r : Object.values(r||{});
+    const res = raceSegCompute(S, zoneBoundsFor(a)); if(res) Object.assign(out, res); else out.err = 'stream ไม่พอ';
+  }catch(e){ out.err = String(e.message||e); }
+  try{
+    const r = await icuGetJson('/activity/'+encodeURIComponent(id)+'?intervals=true');
+    out.laps = ((r && r.icu_intervals)||[]).slice(0,120).map(v=>[v.label||v.type||'', Math.round((v.distance||0)/10)/100, Math.round((v.moving_time||v.elapsed_time||0)/6)/10,
+      Math.round((v.elapsed_time||0)/6)/10, Math.round(v.total_elevation_gain||0), Math.round(v.average_heartrate||0)||null]);
+    out.lapCols = ['label','km','movingMin','elapsedMin','dPlus','avgHr'];
+  }catch(e){ if(!out.err) out.err = String(e.message||e); }
+  raceSegCache[a.id] = out; saveRaceSegCache();
+  return out;
+}
+function raceDetailRaces(t){ return sortedRaces().filter(r=>!r.demo && r.date<=t && r.date>=addDays(t,-365) && !raceIsSkipped(r)); }
+async function ensureRaceDetails(){
+  if(!state.settings.intervalsApiKey) return;
+  const t = todayISO();
+  for(const r of raceDetailRaces(t)){ const a = raceActivity(r); if(a){ try{ await loadRaceSeg(a); }catch(e){ console.warn('[race seg]', e); } } }
+}
+function raceDetailsExport(t){
+  return raceDetailRaces(t).map(r=>{ const a = raceActivity(r); if(!a) return null; const c = raceSegCache[a.id];
+    return {race:r.name, date:r.date, activityId: icuActId(a), activityName:a.name||'', fetchedAt: c && c.at ? new Date(c.at).toISOString() : null, err: c ? c.err : 'ยังไม่ได้ดึง',
+      segKm: c?c.segKm:null, totalKm: c?c.totalKm:null, elapsedH: c?c.elapsedH:null, cols: c?c.cols:null, segs: c?c.segs:null,
+      stops: c?c.stops:null, stopCols: c?c.stopCols:null, halves: c?c.halves:null, laps: c?c.laps:null, lapCols: c?c.lapCols:null};
+  }).filter(Boolean);
+}
 // ข้อมูลซ้อม 120 วันสำหรับสรุปการซ้อมรายสัปดาห์ (Claude อ่านจากไฟล์ snapshot ใน Drive ทุกเช้าวันจันทร์)
 function wpTrainingExport(t){
   try{
@@ -10403,7 +10488,7 @@ function wpTrainingExport(t){
       const zm = activityZoneMinutes(a);
       return {date:a.date, name:a.name||'', type:a.type||'', session: sessionType(a)||null, distanceKm:r1(a.distance_km), movingMin: a.moving_time_min!=null?Math.round(a.moving_time_min):null,
         elapsedMin:a.elapsed_min||null, elevGainM: Math.round(Number(a.elevation_gain_m)||0), load: a.load!=null?a.load:null, loadUsed: Math.round(activityLoad(a)),
-        avgHr:a.avg_hr||null, maxHr:a.max_hr||null, rpe:a.icu_rpe||null, note:a.note||a.notes||null, zoneMin: zm ? zm.map(v=>Math.round(v)) : null};
+        avgHr:a.avg_hr||null, maxHr:a.max_hr||null, rpe:a.userRpe||a.icu_rpe||null, feel:a.feelUser||null, pain:a.painArea||null, note:a.note||a.notes||null, zoneMin: zm ? zm.map(v=>Math.round(v)) : null};
     }).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
     const well = Object.keys(state.running.wellness||{}).filter(d=>d>=oldest && d<=t).sort().map(d=>{ const w = state.running.wellness[d]||{};
       return {date:d, ctl:r1(w.ctl), atl:r1(w.atl), tsb:(Number.isFinite(w.ctl)&&Number.isFinite(w.atl))?r1(w.ctl-w.atl):null, restingHR:w.restingHR||null, hrv:w.hrv||null, sleepH: w.sleepSecs?r1(w.sleepSecs/3600):null}; });
@@ -10413,7 +10498,7 @@ function wpTrainingExport(t){
       phaseNow: info.phase ? {key:info.phase.key, race: info.phase.race ? info.phase.race.name : null} : null,
       block: cb.key ? {key:cb.key, label:(TRAIN_BLOCKS[cb.key]||{}).label||cb.key, confirmed:!!(cb.confirmed&&!cb.stale), setOn: cb.confirmed?cb.confirmed.setOn:null, detectedWhy: cb.det?cb.det.why:null} : null,
       hrZones: hrZones(), fitnessNow: {ctl:r1(info.cur.ctl), atl:r1(info.cur.atl), tsb:r1(info.cur.tsb), ramp7d:r1(info.ramp), acwr:r1(info.acwr)},
-      activities: acts, wellness: well
+      activities: acts, wellness: well, raceDetails: raceDetailsExport(t)
     };
   }catch(e){ console.warn('[training export]', e); return null; }
 }
@@ -10424,6 +10509,7 @@ async function wpPushToMilkMoney(force){
   if(wpPushBusy) return null;
   wpPushBusy = true;
   try{
+    try{ await ensureRaceDetails(); }catch(e){ console.warn('[race details]', e); }
     const data = wpSnapshot();
     const dataHash = wpStrHash(JSON.stringify(Object.assign({}, data, {pushedLocal:null})));
     // รูปพื้นหลัง (ไม่มีการ์ด) ส่งเฉพาะตอนที่เปลี่ยน
