@@ -6686,11 +6686,112 @@ function petAddNote(pid){
 function petDel(pid, list, id){
   const p = petGet(pid); if(!p) return;
   if(!confirm('ลบรายการนี้?')) return;
-  const L = petData(p); L[list] = L[list].filter(x=>x.id!==id);
+  const L = petData(p), gone = L[list].find(x=>x.id===id); L[list] = L[list].filter(x=>x.id!==id);
+  if(list==='care' && gone) petSyncCareRem(p, gone.kind, gone.date);
+  if(petEditEntry && petEditEntry.id===id) petEditEntry = null;
   if(list==='visits'){ const m = petMember(p, false); if(m) m.reminders = m.reminders.filter(r=>r.visitId!==id); }
   saveState(); render();
 }
 function petStopMed(pid, id){ const p = petGet(pid); if(!p) return; const m = petData(p).meds.find(x=>x.id===id); if(m){ m.end = addDays(todayISO(), -1); saveState(); render(); } }
+
+/* ---- แก้ไขรายการที่บันทึกแล้ว (14 ธ.ค. 69) — กด ✎ แล้วแถวนั้นกลายเป็นฟอร์มแก้ในที่ ---- */
+let petEditEntry = null;   // {pid, list, id}
+function petIsEditing(pid, list, id){ return !!petEditEntry && petEditEntry.pid===pid && petEditEntry.list===list && (id==null || petEditEntry.id===id); }
+function petEditStart(pid, list, id){ petEditEntry = {pid, list, id}; render(); }
+function petEditCancel(){ petEditEntry = null; render(); }
+// คำนวณ "ทำล่าสุด" ของรอบดูแลใหม่จากประวัติที่บันทึกจริง (ใช้หลังแก้/ลบ)
+function petSyncCareRem(p, kind, oldDate){
+  const r = petCareRem(p, kind); if(!r) return;
+  const ds = petData(p).care.filter(c=>c.kind===kind && c.date).map(c=>c.date).sort();
+  const max = ds.length ? ds[ds.length-1] : null;
+  if(!r.lastDoneDate || r.lastDoneDate===oldDate || (max && max > r.lastDoneDate)) r.lastDoneDate = max;
+  if(r.nextDueOverride && (!max || (r.lastDoneDate && r.nextDueOverride <= r.lastDoneDate))) delete r.nextDueOverride;
+}
+function petIsLatestCare(p, c){ return !petData(p).care.some(x=>x.kind===c.kind && x.id!==c.id && x.date > c.date); }
+function petEditForm(p, list, it){
+  const v = x => escapeHtml(x==null?'':String(x));
+  const btns = `<label style="justify-content:flex-end; flex-direction:row; gap:6px; align-items:flex-end"><button class="btn btn-ghost btn-sm" onclick="petEditCancel()">ยกเลิก</button><button class="btn btn-sm" onclick="petSaveEntry('${p.id}','${list}','${it.id}')">บันทึก</button></label>`;
+  let f = '';
+  if(list==='care'){
+    const r = petCareRem(p, it.kind), latest = petIsLatestCare(p, it);
+    f = `<label>ประเภท<select id="petE_kind">${Object.entries(PET_CARE).map(([k,c])=>`<option value="${k}" ${k===it.kind?'selected':''}>${c.icon} ${c.label}</option>`).join('')}</select></label>
+      <label>วันที่ทำ<input type="date" id="petE_date" value="${v(it.date)}"></label>
+      ${latest ? `<label>นัดครั้งถัดไป (ว่าง = รอบปกติ)<input type="date" id="petE_next" value="${v(r && r.nextDueOverride)}"></label>` : ''}
+      <label>ชื่อวัคซีน/ยา<input id="petE_product" value="${v(it.product)}"></label>
+      <label>ที่ไหน<input id="petE_clinic" value="${v(it.clinic)}"></label>
+      <label>โน้ต<input id="petE_note" value="${v(it.note)}"></label>`;
+  } else if(list==='weights'){
+    f = `<label>วันที่<input type="date" id="petE_date" value="${v(it.date)}"></label><label>น้ำหนัก (กก.)<input type="number" step="0.01" id="petE_kg" value="${v(it.kg)}"></label>`;
+  } else if(list==='visits'){
+    f = `<label>วันที่<input type="date" id="petE_date" value="${v(it.date)}"></label>
+      <label>คลินิก<input id="petE_clinic" value="${v(it.clinic)}"></label>
+      <label>เหตุที่ไป<input id="petE_reason" value="${v(it.reason)}"></label>
+      <label style="grid-column:span 2">ผลตรวจ/การรักษา<input id="petE_result" value="${v(it.result)}"></label>
+      <label>น้ำหนักที่คลินิก (กก.)<input type="number" step="0.01" id="petE_kg" value="${v(it.weightKg)}"></label>
+      <label>ค่าใช้จ่าย (บาท)<input type="number" id="petE_cost" value="${v(it.cost)}"></label>
+      <label>นัดครั้งถัดไป<input type="date" id="petE_next" value="${v(it.next)}"></label>`;
+  } else if(list==='meds'){
+    f = `<label>ชื่อยา<input id="petE_name" value="${v(it.name)}"></label>
+      <label>ขนาด<input id="petE_dose" value="${v(it.dose)}"></label>
+      <label>ความถี่<input id="petE_freq" value="${v(it.freq)}"></label>
+      <label>เริ่ม<input type="date" id="petE_start" value="${v(it.start)}"></label>
+      <label>ถึง (ว่าง = ต่อเนื่อง)<input type="date" id="petE_end" value="${v(it.end)}"></label>`;
+  } else if(list==='notes'){
+    f = `<label>หมวด<select id="petE_tag">${PET_NOTE_TAGS.map(x=>`<option ${x===it.tag?'selected':''}>${x}</option>`).join('')}</select></label>
+      <label>วันที่<input type="date" id="petE_date" value="${v(it.date)}"></label>
+      <label style="grid-column:span 2">ข้อความ<input id="petE_text" value="${v(it.text)}"></label>`;
+  }
+  return `<div class="pet-editing" style="border:1.5px solid var(--accent,#5A4CC4); border-radius:10px; padding:8px 10px; margin:6px 0"><div class="muted" style="font-size:11px; margin-bottom:4px">✎ กำลังแก้ไข</div><div class="hp-fgrid">${f}${btns}</div></div>`;
+}
+// ✎ ที่แถว "ดูแลประจำ": มีประวัติบันทึก → แก้รายการล่าสุดของประเภทนั้น · ไม่มี → เปิดฟอร์มแก้รายการเตือนในแท็บ นัด/เตือนสุขภาพ
+function petEditDue(pid, rid){
+  const p = petGet(pid); if(!p) return;
+  const m = petMember(p, false), r = m && (m.reminders||[]).find(x=>x.id===rid); if(!r) return;
+  const kind = r.petKind || Object.keys(PET_CARE).find(k=>PET_CARE[k].re.test(r.title||''));
+  const last = kind ? [...petData(p).care].filter(c=>c.kind===kind).sort((a,b)=>String(b.date).localeCompare(String(a.date)))[0] : null;
+  if(last){ petEditStart(pid, 'care', last.id); return; }
+  if(r.visitId && petData(p).visits.some(v=>v.id===r.visitId)){ petEditStart(pid, 'visits', r.visitId); return; }
+  hbTab = 'reminders'; editingHealthRemId = rid; render();
+}
+function petSaveEntry(pid, list, id){
+  const p = petGet(pid); if(!p) return;
+  const L = petData(p), it = (L[list]||[]).find(x=>x.id===id); if(!it){ petEditCancel(); return; }
+  const g = k => petVal('petE_'+k), isoOk = d => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  if(list==='care'){
+    const oldKind = it.kind, oldDate = it.date, kind = g('kind') || oldKind, date = g('date');
+    if(!isoOk(date)){ alert('ใส่วันที่ทำ'); return; }
+    const hasNext = !!document.getElementById('petE_next'), next = g('next');
+    Object.assign(it, {kind, date, product:g('product'), clinic:g('clinic'), note:g('note')});
+    let r = petCareRem(p, kind);
+    if(!r){ const c = PET_CARE[kind], m = petMember(p, true); r = {id:uid(), title:c.title, note:'', recurring:true, intervalValue:c.v, intervalUnit:c.u, lastDoneDate:null, createdDate:todayISO(), petKind:kind}; m.reminders.push(r); }
+    petSyncCareRem(p, kind, oldKind===kind ? oldDate : null);
+    if(oldKind!==kind) petSyncCareRem(p, oldKind, oldDate);
+    if(hasNext && oldKind===kind && petIsLatestCare(p, it)){ if(next && next > date) r.nextDueOverride = next; else delete r.nextDueOverride; }
+  } else if(list==='weights'){
+    const kg = parseFloat(g('kg')), date = g('date');
+    if(!(kg > 0 && kg < 150) || !isoOk(date)){ alert('ใส่วันที่และน้ำหนักเป็นกิโลกรัม เช่น 4.8'); return; }
+    L.weights = L.weights.filter(w=>w.id===id || w.date!==date); Object.assign(it, {date, kg});
+  } else if(list==='visits'){
+    const reason = g('reason'), date = g('date');
+    if(!reason || !isoOk(date)){ alert('ใส่วันที่และเหตุที่ไปหาหมอ'); return; }
+    const oldDate = it.date, oldKg = it.weightKg;
+    Object.assign(it, {date, clinic:g('clinic'), reason, result:g('result'), weightKg: parseFloat(g('kg')) || null, cost: parseFloat(g('cost')) || null, next:g('next')});
+    if(oldKg) L.weights = L.weights.filter(w=>!(w.date===oldDate && w.kg===oldKg));
+    if(it.weightKg > 0 && it.weightKg < 150){ L.weights = L.weights.filter(w=>w.date!==date); L.weights.push({id:uid(), date, kg:it.weightKg}); }
+    const m = petMember(p, true); let r = m.reminders.find(x=>x.visitId===id);
+    if(it.next && it.next >= todayISO()){
+      if(!r){ r = {id:uid(), recurring:false, createdDate:todayISO(), visitId:id}; m.reminders.push(r); }
+      Object.assign(r, {title:'นัดหมอ: '+reason, note:it.clinic||'', dueDate:it.next});
+    } else if(r) m.reminders = m.reminders.filter(x=>x!==r);
+  } else if(list==='meds'){
+    const name = g('name'); if(!name){ alert('ใส่ชื่อยา'); return; }
+    Object.assign(it, {name, dose:g('dose'), freq:g('freq'), start:g('start') || it.start || todayISO(), end:g('end')});
+  } else if(list==='notes'){
+    const text = g('text'); if(!text){ alert('ใส่ข้อความ'); return; }
+    Object.assign(it, {text, tag:g('tag') || it.tag, date:g('date') || it.date});
+  }
+  petEditEntry = null; saveState(); render();
+}
 
 /* ---- แก้ไขโปรไฟล์ ---- */
 function petEditor(p, isNew){
@@ -6759,7 +6860,9 @@ function renderPetProfile(p){
   const careTile = (k, color)=>{ const c = PET_CARE[k], x = careDue(k);
     return tile(c.icon, color, c.label+'ครั้งถัดไป', x ? (x.st.status==='overdue' ? 'เลยกำหนด' : daysUntil(x.due)===0 ? 'วันนี้' : daysUntil(x.due)) : null, x && x.st.status!=='overdue' && daysUntil(x.due)!==0 ? 'วัน' : '',
       x ? `<span style="color:${x.st.color}; font-weight:600">${fmtDateShort(x.due)}</span>${x.r.lastDoneDate?' · ล่าสุด '+fmtDateShort(x.r.lastDoneDate):''}` : (petCareRem(p,k) ? 'ยังไม่ได้ใส่วันที่ทำล่าสุด' : 'ยังไม่ได้ตั้งรอบ')); };
-  const row = (left, right, del)=>`<div class="hp-lab"><div style="flex:1; min-width:0">${left}</div>${right||''}${del?`<button class="task-del" onclick="${del}">✕</button>`:''}</div>`;
+  const editBtn = (list, id)=>`<button class="task-del" title="แก้ไข" style="color:var(--ink-soft)" onclick="petEditStart('${p.id}','${list}','${id}')">✎</button>`;
+  const row = (left, right, del, edit)=>`<div class="hp-lab"><div style="flex:1; min-width:0">${left}</div>${right||''}${edit||''}${del?`<button class="task-del" onclick="${del}">✕</button>`:''}</div>`;
+  const ed = (list, it, html)=> petIsEditing(p.id, list, it.id) ? petEditForm(p, list, it) : html;
   const dateIn = (id, v)=>`<input type="date" id="${id}" value="${v||t}">`;
   const careHist = [...L.care].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
   const visits = [...L.visits].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
@@ -6799,7 +6902,8 @@ function renderPetProfile(p){
       ${due.length ? due.map(({r,due:dd,st})=>row(
           `<div class="t">${escapeHtml(r.title)}</div><div class="muted">${r.recurring?healthUnitLabelPerVal(r.intervalValue,r.intervalUnit)+(r.lastDoneDate?' · ล่าสุด '+fmtDateShort(r.lastDoneDate):' · ยังไม่ได้ใส่วันที่ทำล่าสุด'):'ครั้งเดียว'}${r.note?' · '+escapeHtml(r.note):''}</div>`,
           (r.recurring && !r.lastDoneDate && !r.nextDueOverride ? `<div class="v muted" style="font-size:11.5px; text-align:right">รอใส่วันที่</div>` : `<div class="v" style="font-size:12px; color:${st.color}; text-align:right">${fmtDateShort(dd)}<div style="font-size:10.5px">${st.label}</div></div>`)
-          + (r.petKind ? `<button class="btn btn-ghost btn-sm" onclick="petLogCare('${p.id}','${r.petKind}')" title="บันทึกว่าทำวันนี้">✓ วันนี้</button>` : `<button class="btn btn-ghost btn-sm" onclick="doneHealthReminder('${petMember(p,false).id}','${r.id}')">✓</button>`))).join('')
+          + (r.petKind ? `<button class="btn btn-ghost btn-sm" onclick="petLogCare('${p.id}','${r.petKind}')" title="บันทึกว่าทำวันนี้">✓ วันนี้</button>` : `<button class="btn btn-ghost btn-sm" onclick="doneHealthReminder('${petMember(p,false).id}','${r.id}')">✓</button>`)
+          + `<button class="task-del" title="แก้ไขวันที่/รอบ" style="color:var(--ink-soft)" onclick="petEditDue('${p.id}','${r.id}')">✎</button>`)).join('')
         : '<div class="muted">ยังไม่มีรอบดูแล</div>'}
       <details class="hb-more" ${due.length?'':'open'} style="margin-top:10px"><summary>+ บันทึกวัคซีน/ยาป้องกัน (ใส่วันที่ทำจริงได้)</summary>
         <div class="hp-fgrid">
@@ -6812,7 +6916,7 @@ function renderPetProfile(p){
         </div>
         <div class="muted" style="font-size:11px">ไม่ใส่ "นัดครั้งถัดไป" = ใช้รอบปกติ (วัคซีน 12 เดือน · ถ่ายพยาธิ 3 เดือน · เห็บหมัด 1 เดือน) แก้รอบได้ที่แท็บ "นัด/เตือนสุขภาพ"</div>
       </details>
-      ${careHist.length ? `<details class="hb-more"><summary>ประวัติที่บันทึก (${careHist.length})</summary>${careHist.slice(0,20).map(c=>row(`<div class="t">${(PET_CARE[c.kind]||{}).icon||''} ${escapeHtml((PET_CARE[c.kind]||{}).label||c.kind)}${c.product?' · '+escapeHtml(c.product):''}</div><div class="muted">${fmtDateShort(c.date)}${c.clinic?' · '+escapeHtml(c.clinic):''}</div>`, '', `petDel('${p.id}','care','${c.id}')`)).join('')}</details>` : ''}
+      ${careHist.length ? `<details class="hb-more" ${petIsEditing(p.id,'care')?'open':''}><summary>ประวัติที่บันทึก (${careHist.length}) · กด ✎ เพื่อแก้วันที่/รายละเอียด</summary>${careHist.slice(0,20).map(c=>ed('care', c, row(`<div class="t">${(PET_CARE[c.kind]||{}).icon||''} ${escapeHtml((PET_CARE[c.kind]||{}).label||c.kind)}${c.product?' · '+escapeHtml(c.product):''}</div><div class="muted">${fmtDateShort(c.date)}${c.clinic?' · '+escapeHtml(c.clinic):''}${c.note?' · '+escapeHtml(c.note):''}</div>`, '', `petDel('${p.id}','care','${c.id}')`, editBtn('care', c.id)))).join('')}</details>` : ''}
     </div>
     <div class="panel"><h3>⚖ น้ำหนัก</h3>
       ${petWeightChart(p)}
@@ -6822,16 +6926,16 @@ function renderPetProfile(p){
         <button class="btn btn-sm" onclick="petLogWeight('${p.id}')">+ บันทึก</button>
       </div>
       <div class="muted" style="font-size:11px">วิธีชั่งที่บ้าน: ชั่งตัวเองพร้อมอุ้ม${escapeHtml(p.name)} แล้วลบน้ำหนักตัวเอง (ชั่งเวลาเดิม ก่อนกินข้าว)</div>
-      ${w.length ? `<details class="hb-more" style="margin-top:8px"><summary>รายการทั้งหมด (${w.length})</summary>${[...w].reverse().slice(0,24).map(x=>row(`<div class="t">${fmtDateShort(x.date)}</div>`, `<div class="v">${hbFmt(x.kg,2)}<small>กก.</small></div>`, `petDel('${p.id}','weights','${x.id}')`)).join('')}</details>` : ''}
+      ${w.length ? `<details class="hb-more" style="margin-top:8px" ${petIsEditing(p.id,'weights')?'open':''}><summary>รายการทั้งหมด (${w.length})</summary>${[...w].reverse().slice(0,24).map(x=>ed('weights', x, row(`<div class="t">${fmtDateShort(x.date)}</div>`, `<div class="v">${hbFmt(x.kg,2)}<small>กก.</small></div>`, `petDel('${p.id}','weights','${x.id}')`, editBtn('weights', x.id)))).join('')}</details>` : ''}
     </div>
   </div>
   <div class="hb-two">
     <div class="panel"><h3>🏥 ประวัติหาหมอ</h3>
-      ${visits.length ? visits.slice(0,8).map(v=>`<div class="hp-appt"><div class="dt"><b>${+v.date.slice(8)}</b><span>${thaiMonths[+v.date.slice(5,7)-1]} ${String(+v.date.slice(0,4)+543).slice(2)}</span></div>
+      ${visits.length ? visits.slice(0,8).map(v=> petIsEditing(p.id,'visits',v.id) ? petEditForm(p,'visits',v) : `<div class="hp-appt"><div class="dt"><b>${+v.date.slice(8)}</b><span>${thaiMonths[+v.date.slice(5,7)-1]} ${String(+v.date.slice(0,4)+543).slice(2)}</span></div>
           <div class="bd"><div class="t">${escapeHtml(v.reason)}</div>
             ${v.result?`<div class="muted">${escapeHtml(v.result)}</div>`:''}
             <div class="muted">${[v.clinic, v.weightKg?hbFmt(v.weightKg,2)+' กก.':'', v.cost?'฿'+hbFmt(v.cost,0):'', v.next?'นัดต่อ '+fmtDateShort(v.next):''].filter(Boolean).map(escapeHtml).join(' · ')}</div></div>
-          <button class="task-del" onclick="petDel('${p.id}','visits','${v.id}')">✕</button></div>`).join('')
+          ${editBtn('visits', v.id)}<button class="task-del" onclick="petDel('${p.id}','visits','${v.id}')">✕</button></div>`).join('')
         : '<div class="muted">ยังไม่มีประวัติ</div>'}
       ${visits.length>8?`<div class="muted" style="font-size:11px">แสดง 8 ครั้งล่าสุดจาก ${visits.length}</div>`:''}
       <details class="hb-more" style="margin-top:10px"><summary>+ บันทึกการไปหาหมอ</summary>
@@ -6850,9 +6954,9 @@ function renderPetProfile(p){
     </div>
     <div class="panel"><h3>💊 ยา</h3>
       ${L.meds.length ? [...L.meds].sort((a,b)=>String(b.start).localeCompare(String(a.start))).map(m=>{ const on = !m.end || m.end >= t;
-        return row(`<div class="t">${escapeHtml(m.name)}${m.dose?' · '+escapeHtml(m.dose):''}</div><div class="muted">${m.freq?escapeHtml(m.freq)+' · ':''}${fmtDateShort(m.start)}${m.end?' – '+fmtDateShort(m.end):' – ต่อเนื่อง'}</div>`,
+        return ed('meds', m, row(`<div class="t">${escapeHtml(m.name)}${m.dose?' · '+escapeHtml(m.dose):''}</div><div class="muted">${m.freq?escapeHtml(m.freq)+' · ':''}${fmtDateShort(m.start)}${m.end?' – '+fmtDateShort(m.end):' – ต่อเนื่อง'}</div>`,
           on ? `<span class="pill pill-amber" style="font-size:10.5px">กำลังกิน</span><button class="btn btn-ghost btn-sm" onclick="petStopMed('${p.id}','${m.id}')">หยุดแล้ว</button>` : '<span class="muted" style="font-size:11px">หยุดแล้ว</span>',
-          `petDel('${p.id}','meds','${m.id}')`); }).join('') : '<div class="muted">ไม่มียา</div>'}
+          `petDel('${p.id}','meds','${m.id}')`, editBtn('meds', m.id))); }).join('') : '<div class="muted">ไม่มียา</div>'}
       <details class="hb-more" style="margin-top:10px"><summary>+ เพิ่มยา</summary>
         <div class="hp-fgrid">
           <label>ชื่อยา<input id="petMN_${p.id}"></label>
@@ -6873,7 +6977,7 @@ function renderPetProfile(p){
         <input id="petNT_${p.id}" placeholder="เช่น อาเจียนก้อนขน, กินน้อยลง, กัดตอนลูบ" style="flex:1; min-width:180px">
         <button class="btn btn-sm" onclick="petAddNote('${p.id}')">+ บันทึก</button>
       </div>
-      ${notes.length ? notes.slice(0,12).map(n=>row(`<div class="t" style="font-weight:500">${escapeHtml(n.text)}</div><div class="muted">${fmtDateShort(n.date)}</div>`, `<span class="pet-tag t${PET_NOTE_TAGS.indexOf(n.tag)}">${escapeHtml(n.tag)}</span>`, `petDel('${p.id}','notes','${n.id}')`)).join('') : '<div class="muted" style="margin-top:6px">ยังไม่มีบันทึก — จดอาการแปลกๆ ไว้ ตอนไปหาหมอจะเล่าได้ครบ</div>'}
+      ${notes.length ? notes.slice(0,12).map(n=>ed('notes', n, row(`<div class="t" style="font-weight:500">${escapeHtml(n.text)}</div><div class="muted">${fmtDateShort(n.date)}</div>`, `<span class="pet-tag t${PET_NOTE_TAGS.indexOf(n.tag)}">${escapeHtml(n.tag)}</span>`, `petDel('${p.id}','notes','${n.id}')`, editBtn('notes', n.id)))).join('') : '<div class="muted" style="margin-top:6px">ยังไม่มีบันทึก — จดอาการแปลกๆ ไว้ ตอนไปหาหมอจะเล่าได้ครบ</div>'}
       ${notes.length>12?`<div class="muted" style="font-size:11px">แสดง 12 รายการล่าสุดจาก ${notes.length}</div>`:''}
     </div>
     <div class="panel"><h3>🐾 ข้อมูลประจำตัว</h3>
