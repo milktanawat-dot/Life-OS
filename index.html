@@ -2201,7 +2201,57 @@ function addRace(){
   nameEl.value=''; dateEl.value=''; locEl.value=''; distEl.value=''; if(elevEl) elevEl.value='';
   saveState(); render();
 }
-function delRace(id){ state.running.races = state.running.races.filter(r=>r.id!==id); saveState(); render(); }
+function delRace(id){
+  const r = state.running.races.find(x=>x.id===id);
+  // สนามที่มาจาก intervals.icu: จำไว้ว่าลบเอง ไม่ให้ sync รอบหน้าเติมกลับมา
+  if(r && r.icuEventId){ const dis = state.running.icuRaceDismissed || (state.running.icuRaceDismissed = []); if(dis.indexOf(r.icuEventId)===-1) dis.push(r.icuEventId); }
+  state.running.races = state.running.races.filter(x=>x.id!==id); saveState(); render();
+}
+/* สนามจาก intervals.icu (event หมวด RACE_A / RACE_B / RACE_C ในปฏิทิน ที่ LINE Coaching ก็อ่านจากที่เดียวกัน)
+   → เติมเข้า "เป้าหมายการแข่ง" อัตโนมัติทุกครั้งที่ Sync เพื่อให้หน้า กิจกรรม / ปฏิทิน / วอลเปเปอร์ เห็นสนามเป้าหมาย
+   โดยไม่ต้องพิมพ์ซ้ำ — ถ้ามีสนามที่ใส่เองไว้แล้ว (วันเดียวกัน ±1 วัน) จะผูกกับอันนั้นแทนการสร้างซ้ำ */
+function icuRacePriority(cat){ const m = String(cat||'').match(/^RACE_([ABC])/); return m ? m[1] : 'A'; }
+function raceNameKey(s){ return String(s||'').toLowerCase().replace(/[^a-z0-9\u0E00-\u0E7F]+/g,''); }
+function syncRacesFromIcu(events, winStart, winEnd){
+  if(!Array.isArray(state.running.races)) state.running.races = [];
+  const dismissed = state.running.icuRaceDismissed || [];
+  const seen = new Set();
+  let added = 0, updated = 0, removed = 0;
+  (events||[]).filter(e=>e && /^RACE/.test(e.category||'')).forEach(e=>{
+    const eid = 'icu-'+e.id, date = String(e.start_date_local||'').slice(0,10);
+    if(!date) return;
+    seen.add(eid);
+    if(dismissed.indexOf(eid) > -1) return;
+    const name = String(e.name||'').trim() || 'Race';
+    const km = e.distance ? Math.round(e.distance/100)/10 : null;
+    const prio = icuRacePriority(e.category);
+    let r = state.running.races.find(x=>x.icuEventId===eid);
+    if(!r){
+      const nk = raceNameKey(name);
+      r = state.running.races.find(x=>!x.icuEventId && Math.abs(dayDiff(x.date, date))<=1)
+        || state.running.races.find(x=>!x.icuEventId && nk && raceNameKey(x.name)===nk && Math.abs(dayDiff(x.date, date))<=7);
+      if(r){ r.icuEventId = eid; if(!r.distanceKm && km) r.distanceKm = km; updated++; return; }
+      state.running.races.push({id:uid(), name, date, location:'', distanceKm:km, elevationM:null, priority:prio, note:'', source:'icu', icuEventId:eid});
+      added++; return;
+    }
+    // อัปเดตตาม intervals.icu เฉพาะสนามที่ดึงมาเองและยังไม่ได้แก้ในหน้านี้
+    if(r.source==='icu' && !r.userEdited){
+      let ch = false;
+      if(r.name!==name){ r.name = name; ch = true; }
+      if(r.date!==date){ r.date = date; ch = true; }
+      if(km && r.distanceKm!==km){ r.distanceKm = km; ch = true; }
+      if(r.priority!==prio){ r.priority = prio; ch = true; }
+      if(ch) updated++;
+    }
+  });
+  // event ถูกลบใน intervals.icu → เอาออก (เฉพาะที่ดึงมาเอง ยังไม่ได้แก้ และยังไม่มีผลแข่ง) ในช่วงวันที่ดึงมาเท่านั้น
+  if(winStart && winEnd){
+    const before = state.running.races.length;
+    state.running.races = state.running.races.filter(r=>!(r.source==='icu' && !r.userEdited && !r.result && r.icuEventId && !seen.has(r.icuEventId) && r.date>=winStart && r.date<=winEnd));
+    removed = before - state.running.races.length;
+  }
+  return {added, updated, removed};
+}
 
 /* ---------- Reminder popup — upcoming appointments/tasks/races within a chosen window ---------- */
 // Pulls from every module that has date-bound items: custom calendar events (already
@@ -3709,7 +3759,7 @@ function saveRaceEdit(id){
   r.name = v('name').trim() || r.name; r.date = v('date') || r.date; r.location = v('loc').trim();
   r.distanceKm = parseFloat(v('dist')) || null; r.elevationM = parseFloat(v('elev')) || null;
   r.priority = v('prio') || 'A'; r.targetTime = v('target').trim();
-  delete r.demo; editingRaceId = null; saveState(); render();
+  r.userEdited = true; delete r.demo; editingRaceId = null; saveState(); render();
 }
 function renderRaceEditRow(r){
   return `<div class="form-row tr-edit">
@@ -4992,7 +5042,7 @@ function renderRunning(){
           <div class="u">${isPast ? 'ผ่านแล้ว' : 'วัน'}</div>
         </div>
         <div class="race-info" style="flex:1; min-width:0">
-          <div class="name">${escapeHtml(r.name)} ${r.priority?`<span class="tag" style="margin-left:4px">${escapeHtml(r.priority)}</span>`:''}</div>
+          <div class="name">${escapeHtml(r.name)} ${r.priority?`<span class="tag" style="margin-left:4px">${escapeHtml(r.priority)}</span>`:''}${r.icuEventId?`<span class="tag" style="margin-left:4px" title="ดึงจากปฏิทิน intervals.icu">intervals.icu</span>`:''}</div>
           <div class="meta">${fmtDate(r.date)} ${(new Date(r.date+'T00:00:00').getFullYear())+543}${r.location?(' · '+escapeHtml(r.location)):''}${r.distanceKm?(' · '+r.distanceKm+' กม.'):''}${r.elevationM?(' · ↑'+Number(r.elevationM).toLocaleString('th-TH')+' ม.'):''}${r.targetTime?(' · เป้า '+escapeHtml(r.targetTime)):''}</div>
           ${resLine?`<div class="race-result">${resLine}</div>`:''}
         </div>
@@ -5184,7 +5234,7 @@ async function syncIntervals(){
       }
     }catch(e){ /* wellness is optional */ }
     // แผนซ้อม (WORKOUT) + สนามจาก intervals.icu — ใช้จับคู่ แผน vs ทำจริง และคาดการณ์ฟอร์มจากแผน
-    let planCount = 0;
+    let planCount = 0, raceSync = null;
     try{
       const pres = await fetch(`https://intervals.icu/api/v1/athlete/${athlete}/events?oldest=${addDays(newest,-60)}&newest=${addDays(newest,200)}`, { headers: { 'Authorization': 'Basic ' + btoa('API_KEY:' + key) } });
       if(pres.ok){
@@ -5196,6 +5246,7 @@ async function syncIntervals(){
           km: e.distance ? Math.round(e.distance/100)/10 : null, desc: e.description ? String(e.description).slice(0,800) : ''
         })).filter(e=>e.date);
         planCount = state.running.plans.filter(e=>e.cat==='WORKOUT' && e.date>=newest).length;
+        raceSync = syncRacesFromIcu(pdata, addDays(newest,-60), addDays(newest,200));
       }
     }catch(e){ /* plans are optional */ }
     state.running.syncFieldsV = 2;
@@ -5203,6 +5254,7 @@ async function syncIntervals(){
     saveState();
     const parts = [`เพิ่มใหม่ ${added} กิจกรรม`];
     if(planCount) parts.push(`แผนข้างหน้า ${planCount} เซสชัน`);
+    if(raceSync && raceSync.added) parts.push(`สนามใหม่จาก intervals.icu ${raceSync.added} สนาม`);
     if(wellCount) parts.push(`ฟิต/ฟอร์มรายวัน ${wellCount} วัน`);
     if(updated) parts.push(`อัปเดตข้อมูล ${updated} รายการ`);
     if(skipped) parts.push(`เหมือนเดิม ${skipped} รายการ`);
@@ -10820,7 +10872,7 @@ async function wpRender(){
     txt(String(D.raceDays), X+W-2-tw('วัน',12,400)-5, y+54, 56, C.lime, 800, true, 'right');
   } else {
     txt('ยังไม่มีสนามเป้าหมาย', X+2, y+36, 17, C.ink, 600);
-    txt('เพิ่มได้ที่หน้า "กิจกรรม"', X+2, y+54, 11, C.soft, 400);
+    txt('เพิ่มที่หน้า "กิจกรรม" หรือใส่ Race ในปฏิทิน intervals.icu', X+2, y+54, 11, C.soft, 400);
   }
   shadowOff();
   y += H_HERO + gap;
